@@ -270,9 +270,10 @@ export function buildWorld(graph, signals, data, scene) {
   [parkLayer, waterLayer, paveLayer, roadLayer, junctionLayer, markLayer].forEach((l, i) => tag(kinds[i], () => l.build(group)));
 
   // --- buildings ---
-  const wallMat = new THREE.MeshLambertMaterial({ map: tex.hdb, vertexColors: true });
+  const wallMat = new THREE.MeshStandardMaterial({ map: tex.hdb, roughnessMap: tex.hdbGloss, roughness: 1, metalness: 0, vertexColors: true, envMap: worldEnv, envMapIntensity: 0.8 });
+  glassyMats.push(wallMat);
   const deckMat = new THREE.MeshLambertMaterial({ map: tex.voidDeck, vertexColors: true });
-  const lowMat = new THREE.MeshLambertMaterial({ map: tex.shophouse, vertexColors: true });
+  const lowMat = new THREE.MeshStandardMaterial({ map: tex.shophouse, roughness: 0.85, metalness: 0, vertexColors: true });
   const roofMat = new THREE.MeshLambertMaterial({ map: tex.roof, vertexColors: true });
   const walls = new Layer(wallMat, 0, false, true);
   const decks = new Layer(deckMat, 0, false, true);
@@ -290,7 +291,9 @@ export function buildWorld(graph, signals, data, scene) {
     for (let k = 0; k < 6; k++) {
       c.pos.push(...tris[k]);
       c.uv.push(uvs[k][0], uvs[k][1]);
-      c.col.push(colour[0], colour[1], colour[2]);
+      // soft contact shadow where a wall meets the ground
+      const ao = y0 === 0 && tris[k][1] === 0 ? 0.6 : 1;
+      c.col.push(colour[0] * ao, colour[1] * ao, colour[2] * ao);
     }
   };
   const TEXT_DARK = [0.12, 0.12, 0.14];
@@ -320,7 +323,7 @@ export function buildWorld(graph, signals, data, scene) {
         if (isBlock) {
           // HDB block: open void deck on the ground floor, flats above
           pushWall(decks.chunk(cx, cz), p, q, 0, 3.2, area, 4, 3.2, [1, 1, 1]);
-          pushWall(walls.chunk(cx, cz), p, q, 3.2, h, area, 3.2, 2.8, colour);
+          pushWall(walls.chunk(cx, cz), p, q, 3.2, h, area, tex.hdbTile[0], tex.hdbTile[1], colour);
         } else {
           pushWall(lows.chunk(cx, cz), p, q, 0, h, area, 4, isCarpark ? 2.8 : 4, isCarpark ? [0.82, 0.82, 0.8] : colour);
         }
@@ -373,19 +376,20 @@ export function buildWorld(graph, signals, data, scene) {
     }
   }
   if (treeSpots.length) {
-    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.25, 2.4, 5).translate(0, 1.2, 0);
-    const crownGeo = new THREE.IcosahedronGeometry(2.4, 1).translate(0, 4.0, 0);
-    const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshLambertMaterial({ color: 0x6b4f35 }), treeSpots.length);
-    const crowns = new THREE.InstancedMesh(crownGeo, new THREE.MeshLambertMaterial({ color: 0x3d7a34, flatShading: true }), treeSpots.length);
+    const { trunk, crown } = treeGeometry(rand);
+    const barkMat = new THREE.MeshStandardMaterial({ map: tex.bark, roughness: 0.95 });
+    const leafMat = new THREE.MeshStandardMaterial({ map: tex.leaves, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.8 });
+    const trunks = new THREE.InstancedMesh(trunk, barkMat, treeSpots.length);
+    const crowns = new THREE.InstancedMesh(crown, leafMat, treeSpots.length);
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const col = new THREE.Color();
     treeSpots.forEach(([x, z, s], i) => {
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rand() * 6.28);
-      m.compose(new THREE.Vector3(x, 0, z), q, new THREE.Vector3(s, s, s));
+      m.compose(new THREE.Vector3(x, 0, z), q, new THREE.Vector3(s, s * (0.9 + rand() * 0.25), s));
       trunks.setMatrixAt(i, m);
       crowns.setMatrixAt(i, m);
-      col.setHSL(0.27 + rand() * 0.06, 0.45, 0.28 + rand() * 0.1);
+      col.setHSL(0.22 + rand() * 0.06, 0.25, 0.75 + rand() * 0.25);
       crowns.setColorAt(i, col);
     });
     trunks.computeBoundingSphere();
@@ -545,6 +549,54 @@ function buildSignalHardware(graph, signals) {
   };
   update();
   return { group, update };
+}
+
+// A Singapore roadside tree (rain tree / angsana style): a trunk that forks into
+// branches, and a wide umbrella crown made of leaf-clump cards with gaps between them.
+function treeGeometry(rand) {
+  const parts = [new THREE.CylinderGeometry(0.2, 0.32, 3.2, 8).translate(0, 1.6, 0)];
+  const up = new THREE.Vector3(0, 1, 0);
+  const branchTips = [];
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + rand() * 0.6;
+    const len = 2.2 + rand() * 1.2;
+    const dir = new THREE.Vector3(Math.cos(a) * 0.75, 0.8 + rand() * 0.3, Math.sin(a) * 0.75).normalize();
+    const b = new THREE.CylinderGeometry(0.07, 0.15, len, 6).translate(0, len / 2, 0);
+    b.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, dir));
+    b.translate(0, 2.9, 0);
+    parts.push(b);
+    branchTips.push(dir.clone().multiplyScalar(len).add(new THREE.Vector3(0, 2.9, 0)));
+  }
+  const trunk = mergeGeometries(parts.map((g) => { g.deleteAttribute('uv'); return g; }).map((g) => g.toNonIndexed()));
+  trunk.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(trunk.attributes.position.count * 2), 2));
+  const pos = trunk.attributes.position, uv = trunk.attributes.uv;
+  for (let i = 0; i < pos.count; i++) uv.setXY(i, Math.atan2(pos.getZ(i), pos.getX(i)) / Math.PI, pos.getY(i) / 2);
+
+  // crown: cards scattered in a flattened dome, normals pointing out of the dome so it lights like a solid canopy
+  const cards = [];
+  const centre = new THREE.Vector3(0, 5.4, 0);
+  for (let i = 0; i < 46; i++) {
+    const a = rand() * Math.PI * 2, e = Math.acos(1 - rand() * 1.15);
+    const p = new THREE.Vector3(Math.sin(e) * Math.cos(a) * 3.6, Math.cos(e) * 1.7 - 0.2, Math.sin(e) * Math.sin(a) * 3.6).add(centre);
+    if (i < branchTips.length) p.lerp(branchTips[i], 0.5);
+    const size = 2.2 + rand() * 1.2;
+    const g = new THREE.PlaneGeometry(size, size);
+    g.applyQuaternion(new THREE.Quaternion().setFromEuler(new THREE.Euler(rand() * 6.28, rand() * 6.28, rand() * 6.28)));
+    g.translate(p.x, p.y, p.z);
+    const n = g.attributes.normal;
+    const out = p.clone().sub(centre).multiply(new THREE.Vector3(1, 1.8, 1)).normalize();
+    for (let k = 0; k < n.count; k++) n.setXYZ(k, out.x, out.y, out.z);
+    cards.push(g);
+  }
+  return { trunk, crown: mergeGeometries(cards) };
+}
+
+// Lets building windows reflect the sky.
+const glassyMats = [];
+let worldEnv = null;
+export function setWorldEnvironment(tex) {
+  worldEnv = tex;
+  for (const m of glassyMats) { m.envMap = tex; m.needsUpdate = true; }
 }
 
 // Keeps cars out of buildings. Each car is tested as a couple of circles.

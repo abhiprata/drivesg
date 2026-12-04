@@ -3,7 +3,7 @@ import './style.css';
 import { loadMap } from './map/loader.js';
 import { RoadGraph } from './world/graph.js';
 import { SignalSystem } from './world/signals.js';
-import { buildWorld } from './world/build.js';
+import { buildWorld, setWorldEnvironment } from './world/build.js';
 import { setMaxAnisotropy } from './world/textures.js';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { GoogleCity } from './world/googleTiles.js';
@@ -107,8 +107,10 @@ scene.add(sky);
   const ground = new THREE.Mesh(new THREE.CircleGeometry(90, 16).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x55574f }));
   ground.position.y = -1;
   envScene.add(ground);
-  // only the cars use it (paint and glass reflections)
-  setCarEnvironment(pmrem.fromScene(envScene, 0, 0.1, 500).texture);
+  // cars (paint and glass) and building windows reflect it
+  const envTex = pmrem.fromScene(envScene, 0, 0.1, 500).texture;
+  setCarEnvironment(envTex);
+  setWorldEnvironment(envTex);
 }
 
 scene.add(camera);
