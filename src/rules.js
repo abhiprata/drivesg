@@ -113,9 +113,9 @@ export class RuleMonitor {
       const e = near.edge;
       const along = fx * near.tx + fz * near.tz;
       const dir = along >= 0 ? 1 : -1;
-      const ap = this.signals.get(e, dir);
       const s = dir > 0 ? near.s : e.len - near.s;
       const front = s + 2.2;
+      const ap = this.signals.ahead(e, dir, front - 4);
       if (ap) {
         const prev = this.prevApproach;
         if (prev && prev.ap === ap && prev.front < ap.stopS && front >= ap.stopS) {

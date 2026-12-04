@@ -71,6 +71,15 @@ export class RoadGraph {
       e.trimA = Math.min(this.nodes[e.a].radius, e.len * 0.45);
       e.trimB = Math.min(this.nodes[e.b].radius, e.len * 0.45);
     }
+    // where each map node sits inside the edges (for traffic lights, stop signs, ...)
+    this.nodeUses = new Map();
+    for (const e of this.edges) {
+      e.ids.forEach((di, k) => {
+        let list = this.nodeUses.get(di);
+        if (!list) this.nodeUses.set(di, (list = []));
+        list.push({ e, k });
+      });
+    }
     this.buildIndex();
   }
 
@@ -98,7 +107,7 @@ export class RoadGraph {
     const a = graphNode(ids[0]);
     const b = graphNode(ids[ids.length - 1]);
     const e = {
-      id: this.edges.length, a, b, pts, cum, len, type: t, oneway, lanesF, lanesB,
+      id: this.edges.length, a, b, ids, pts, cum, len, type: t, oneway, lanesF, lanesB,
       limit: kmh, speed: kmh / 3.6, name: r.nm || '', rank: ROAD_RANK[t] ?? 1,
       width: (lanesF + lanesB) * LANE_W + 0.6, trimA: 0, trimB: 0,
     };

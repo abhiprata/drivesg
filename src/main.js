@@ -358,10 +358,9 @@ function drawMinimap(graph, car) {
     mctx.fillRect(c.x - 3, c.z - 3, 6, 6);
   }
   for (const ap of game.signals.list) {
-    const n = graph.nodes[graph.endNode(ap.edge, ap.dir)];
+    const n = graph.pointAt(ap.edge, ap.dir, ap.stopS, 0, {});
     if (Math.abs(n.x - car.x) > 260 || Math.abs(n.z - car.z) > 260) continue;
     const st = game.signals.state(ap);
-    if (ap.phase !== 0) continue;
     mctx.fillStyle = st === 'G' ? '#3ccf6e' : st === 'Y' ? '#ffb300' : '#e8413c';
     mctx.beginPath(); mctx.arc(n.x, n.z, 5, 0, Math.PI * 2); mctx.fill();
   }

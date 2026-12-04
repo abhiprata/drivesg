@@ -156,10 +156,10 @@ export function convertOverpass(json, area) {
         const levels = parseNumber(t['building:levels']);
         if (levels) h = levels * 3 + 1;
       }
-      const b = { p: pts, h: r1(h), k: t.building };
-      if (t['addr:housenumber']) b.no = t['addr:housenumber'];
-      if (t.name) b.nm = t.name;
-      buildings.push(b);
+      const bld = { p: pts, h: r1(h), k: t.building };
+      if (t['addr:housenumber']) bld.no = t['addr:housenumber'];
+      if (t.name) bld.nm = t.name;
+      buildings.push(bld);
     } else if (t.railway) {
       if (t.tunnel && t.tunnel !== 'no') continue;
       const pts = [];

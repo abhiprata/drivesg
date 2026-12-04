@@ -194,7 +194,7 @@ export class Traffic {
         const sEnd = c.edge.len - g.trimEnd(c.edge, c.dir);
         const toEnd = sEnd - c.s;
         // traffic lights
-        const ap = this.signals.get(c.edge, c.dir);
+        const ap = this.signals.ahead(c.edge, c.dir, c.s + c.len / 2);
         if (ap) {
           const st = this.signals.state(ap);
           const toStop = ap.stopS - c.s - c.len / 2;
