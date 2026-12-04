@@ -37,21 +37,26 @@ out body;
 out skel qt;`;
 }
 
-export async function downloadOverpass(area, fetchImpl = fetch) {
+export async function downloadOverpass(area, { headers = {}, retries = 1, log = () => {} } = {}) {
   const body = 'data=' + encodeURIComponent(overpassQuery(area));
   let lastError;
-  for (const url of OVERPASS_ENDPOINTS) {
-    try {
-      const res = await fetchImpl(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body,
-      });
-      if (!res.ok) throw new Error(`${url} answered ${res.status}`);
-      return await res.json();
-    } catch (err) {
-      lastError = err;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    for (const url of OVERPASS_ENDPOINTS) {
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...headers },
+          body,
+        });
+        if (!res.ok) throw new Error(`${url} answered ${res.status}`);
+        return await res.json();
+      } catch (err) {
+        log(String(err.message || err));
+        lastError = err;
+      }
     }
+    // busy servers: wait a little longer each round before trying again
+    if (attempt < retries) await new Promise((r) => setTimeout(r, 20000 * (attempt + 1)));
   }
   throw lastError || new Error('No Overpass server answered');
 }

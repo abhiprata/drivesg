@@ -14,7 +14,12 @@ if (!area) {
 }
 
 console.log(`Downloading ${area.name} from OpenStreetMap...`);
-const raw = await downloadOverpass(area);
+const raw = await downloadOverpass(area, {
+  // Overpass servers turn away requests that don't say who they are.
+  headers: { 'User-Agent': 'DriveSG-map-builder/0.1' },
+  retries: 3,
+  log: (m) => console.warn('  ' + m),
+});
 const map = convertOverpass(raw, area);
 if (map.roads.length < 50) {
   console.error(`Only ${map.roads.length} roads came back, which looks wrong. Not saving.`);
