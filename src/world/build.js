@@ -3,20 +3,22 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { LANE_W } from './graph.js';
 import { makeTextures, speedSignTexture, giveWayTexture } from './textures.js';
 import { mulberry32 } from '../map/fallback.js';
+import { getAtlas, pushText, textWidth } from './glyphs.js';
+import { buildDetails } from './details.js';
 
 const CHUNK = 300;
 const WHITE = [0.93, 0.93, 0.9];
 const YELLOW = [0.95, 0.78, 0.15];
-const HDB_COLOURS = [
-  [0.95, 0.92, 0.82], [0.78, 0.86, 0.93], [0.96, 0.82, 0.7], [0.78, 0.9, 0.8],
-  [0.97, 0.93, 0.66], [0.92, 0.92, 0.92], [0.86, 0.8, 0.92], [0.93, 0.76, 0.74],
-];
+// HDB blocks are mostly off-white with pale accents (converted from sRGB so they stay pale)
+const HDB_COLOURS = ['#ffffff', '#f7f3ea', '#eef3f7', '#f8efe4', '#eef6ee', '#fbf6e2', '#f3eff8', '#f9ece9']
+  .map((h) => { const c = new THREE.Color(h); return [c.r, c.g, c.b]; });
 
 // Collects triangles into ~300 m square chunks so the renderer can skip chunks
 // that are off-screen or hidden in the fog.
-class Layer {
-  constructor(material, renderOrder = 0, flat = false) {
+export class Layer {
+  constructor(material, renderOrder = 0, flat = false, shadow = false) {
     this.material = material;
+    this.shadow = shadow;
     this.renderOrder = renderOrder;
     this.flat = flat;
     this.chunks = new Map();
@@ -44,19 +46,21 @@ class Layer {
       const m = new THREE.Mesh(g, this.material);
       m.renderOrder = this.renderOrder;
       m.matrixAutoUpdate = false;
+      if (this.shadow) { m.castShadow = true; m.receiveShadow = true; }
+      if (this.flat) m.receiveShadow = true;
       group.add(m);
     }
   }
 }
 
-function flatMaterial(opts) {
+export function flatMaterial(opts) {
   // Ground-level layers do not write depth and are drawn bottom-up by renderOrder,
   // which avoids flicker between road, kerb and grass that are only centimetres apart.
   return new THREE.MeshLambertMaterial({ ...opts, depthWrite: false });
 }
 
 // Miter-joined normals for a polyline (left normals, scaled for the joint).
-function polyNormals(pts) {
+export function polyNormals(pts) {
   const n = pts.length;
   const out = new Array(n);
   for (let i = 0; i < n; i++) {
@@ -94,7 +98,7 @@ function polyNormals(pts) {
 }
 
 // Quad strip between left offsets o0 and o1 along pts.
-function strip(c, pts, o0, o1, y, color, vScale = 0) {
+export function strip(c, pts, o0, o1, y, color, vScale = 0) {
   if (pts.length < 2) return;
   const nrm = polyNormals(pts);
   let v = 0;
@@ -117,7 +121,7 @@ function strip(c, pts, o0, o1, y, color, vScale = 0) {
   }
 }
 
-function disc(c, x, z, r, y, segs = 14, color = null, uvScale = 0) {
+export function disc(c, x, z, r, y, segs = 14, color = null, uvScale = 0) {
   for (let i = 0; i < segs; i++) {
     const a0 = (i / segs) * Math.PI * 2, a1 = ((i + 1) / segs) * Math.PI * 2;
     const p = [[x, z], [x + Math.cos(a1) * r, z + Math.sin(a1) * r], [x + Math.cos(a0) * r, z + Math.sin(a0) * r]];
@@ -129,7 +133,7 @@ function disc(c, x, z, r, y, segs = 14, color = null, uvScale = 0) {
   }
 }
 
-function slice(pts, cum, s0, s1) {
+export function slice(pts, cum, s0, s1) {
   const out = [];
   const at = (s) => {
     let i = 1;
@@ -186,6 +190,7 @@ export function buildWorld(graph, signals, data, scene) {
   );
   ground.position.set((b.minX + b.maxX) / 2, -0.02, (b.minZ + b.maxZ) / 2);
   ground.renderOrder = -10;
+  ground.userData.kind = 'ground';
   group.add(ground);
 
   const parkLayer = new Layer(flatMaterial({ map: tex.park }), -9, true);
@@ -234,7 +239,8 @@ export function buildWorld(graph, signals, data, scene) {
 
   // give-way markings where a smaller road meets a bigger one without lights
   const giveWays = [];
-  for (const e of graph.edges) {
+  const osmHasControls = (data.points || []).some((p) => p.k === 'stop' || p.k === 'give_way');
+  for (const e of osmHasControls ? [] : graph.edges) {
     for (const dir of [1, -1]) {
       if (dir < 0 && e.oneway) continue;
       const nodeId = graph.endNode(e, dir);
@@ -253,14 +259,41 @@ export function buildWorld(graph, signals, data, scene) {
     }
   }
 
-  for (const l of [parkLayer, waterLayer, paveLayer, roadLayer, junctionLayer, markLayer]) l.build(group);
+  // every mesh gets a kind, so the Google 3D city mode can hide what Google already shows
+  const tag = (kind, fn) => {
+    const n = group.children.length;
+    fn();
+    group.children.slice(n).forEach((o) => { if (!o.userData.kind) o.userData.kind = kind; });
+  };
+  tag('furniture', () => buildDetails(graph, signals, data, tex, group, markLayer));
+  const kinds = ['park', 'water', 'pave', 'road', 'junction', 'mark'];
+  [parkLayer, waterLayer, paveLayer, roadLayer, junctionLayer, markLayer].forEach((l, i) => tag(kinds[i], () => l.build(group)));
 
   // --- buildings ---
-  const wallMat = new THREE.MeshLambertMaterial({ map: tex.windows, vertexColors: true, flatShading: true });
-  const roofMat = new THREE.MeshLambertMaterial({ map: tex.roof, vertexColors: true, flatShading: true });
-  const walls = new Layer(wallMat);
-  const roofs = new Layer(roofMat);
+  const wallMat = new THREE.MeshLambertMaterial({ map: tex.hdb, vertexColors: true });
+  const deckMat = new THREE.MeshLambertMaterial({ map: tex.voidDeck, vertexColors: true });
+  const lowMat = new THREE.MeshLambertMaterial({ map: tex.shophouse, vertexColors: true });
+  const roofMat = new THREE.MeshLambertMaterial({ map: tex.roof, vertexColors: true });
+  const walls = new Layer(wallMat, 0, false, true);
+  const decks = new Layer(deckMat, 0, false, true);
+  const lows = new Layer(lowMat, 0, false, true);
+  const roofs = new Layer(roofMat, 0, false, true);
+  const labels = new Layer(new THREE.MeshBasicMaterial({ map: getAtlas().tex, vertexColors: true, transparent: true, alphaTest: 0.4, depthWrite: false }), 1);
   const colliders = [];
+  const pushWall = (c, p, q, y0, y1, area, uScale, vScale, colour) => {
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    const u1 = Math.max(1, Math.round(len / uScale)), v0 = y0 / vScale, v1 = y1 / vScale;
+    const P0 = [p[0], y0, p[1]], P1 = [q[0], y0, q[1]], T0 = [p[0], y1, p[1]], T1 = [q[0], y1, q[1]];
+    // winding depends on the footprint direction so walls always face outward
+    const tris = area > 0 ? [P0, T1, P1, P0, T0, T1] : [P0, P1, T1, P0, T1, T0];
+    const uvs = area > 0 ? [[0, v0], [u1, v1], [u1, v0], [0, v0], [0, v1], [u1, v1]] : [[0, v0], [u1, v0], [u1, v1], [0, v0], [u1, v1], [0, v1]];
+    for (let k = 0; k < 6; k++) {
+      c.pos.push(...tris[k]);
+      c.uv.push(uvs[k][0], uvs[k][1]);
+      c.col.push(colour[0], colour[1], colour[2]);
+    }
+  };
+  const TEXT_DARK = [0.12, 0.12, 0.14];
   for (const bd of data.buildings || []) {
     const pts = bd.p;
     if (pts.length < 3) continue;
@@ -269,38 +302,61 @@ export function buildWorld(graph, signals, data, scene) {
     if (absArea < 8) continue;
     let h = bd.h;
     const hash = Math.abs(Math.sin(pts[0][0] * 12.9898 + pts[0][1] * 78.233)) % 1;
+    const isCarpark = /MSCP/i.test(bd.nm || '') || bd.k === 'parking';
     if (!h) {
       if (bd.k === 'roof') h = 3.2;
-      else if (absArea > 650 && bd.k !== 'industrial' && bd.k !== 'warehouse') h = 30 + Math.floor(hash * 7) * 3;
+      else if (isCarpark) h = 14;
+      else if (absArea > 650 && bd.k !== 'industrial' && bd.k !== 'warehouse') h = 30 + Math.floor(hash * 7) * 2.8;
       else if (bd.k === 'school' || bd.k === 'commercial' || bd.k === 'retail') h = 14;
       else h = 6 + hash * 5;
     }
     const colour = HDB_COLOURS[Math.floor(hash * HDB_COLOURS.length)];
     const cx = pts[0][0], cz = pts[0][1];
-    const roofColour = colour.map((v) => v * 0.75);
+    const roofColour = colour.map((v) => v * 0.72);
+    const isBlock = h >= 18 && !isCarpark && bd.k !== 'commercial' && bd.k !== 'retail' && bd.k !== 'industrial';
     if (bd.k !== 'roof') {
-      const c = walls.chunk(cx, cz);
       for (let i = 0; i < pts.length; i++) {
         const p = pts[i], q = pts[(i + 1) % pts.length];
-        const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
-        const u1 = Math.max(1, Math.round(len / 4)), v1 = Math.max(1, Math.round(h / 3));
-        const P0 = [p[0], 0, p[1]], P1 = [q[0], 0, q[1]], T0 = [p[0], h, p[1]], T1 = [q[0], h, q[1]];
-        // winding depends on the footprint direction so walls always face outward
-        const tris = area > 0 ? [P0, T1, P1, P0, T0, T1] : [P0, P1, T1, P0, T1, T0];
-        const uvs = area > 0 ? [[0, 0], [u1, v1], [u1, 0], [0, 0], [0, v1], [u1, v1]] : [[0, 0], [u1, 0], [u1, v1], [0, 0], [u1, v1], [0, v1]];
-        for (let k = 0; k < 6; k++) {
-          c.pos.push(...tris[k]);
-          c.uv.push(uvs[k][0], uvs[k][1]);
-          c.col.push(colour[0], colour[1], colour[2]);
+        if (isBlock) {
+          // HDB block: open void deck on the ground floor, flats above
+          pushWall(decks.chunk(cx, cz), p, q, 0, 3.2, area, 4, 3.2, [1, 1, 1]);
+          pushWall(walls.chunk(cx, cz), p, q, 3.2, h, area, 3.2, 2.8, colour);
+        } else {
+          pushWall(lows.chunk(cx, cz), p, q, 0, h, area, 4, isCarpark ? 2.8 : 4, isCarpark ? [0.82, 0.82, 0.8] : colour);
         }
       }
       colliders.push({ p: pts, minX: Math.min(...pts.map((q) => q[0])), maxX: Math.max(...pts.map((q) => q[0])),
         minZ: Math.min(...pts.map((q) => q[1])), maxZ: Math.max(...pts.map((q) => q[1])) });
+      // block number (e.g. 286B) painted high on the end walls, and names on big buildings
+      const label = bd.no ? String(bd.no).slice(0, 6) : (bd.nm && !isCarpark && bd.nm.length < 28 ? bd.nm : null);
+      if (label) {
+        const edges = pts.map((p, i) => {
+          const q = pts[(i + 1) % pts.length];
+          return { p, q, len: Math.hypot(q[0] - p[0], q[1] - p[1]) };
+        }).filter((w) => w.len > 6);
+        edges.sort((a, b2) => (bd.no ? a.len - b2.len : b2.len - a.len));
+        const lc = labels.chunk(cx, cz);
+        const size = bd.no ? Math.min(2.6, Math.max(1.2, h / 14)) : Math.min(3, Math.max(1.4, h / 8));
+        for (const w of edges.slice(0, bd.no ? 2 : 1)) {
+          if (textWidth(label, size) > w.len * 0.85) continue;
+          const dx = (w.q[0] - w.p[0]) / w.len, dz = (w.q[1] - w.p[1]) / w.len;
+          // outward normal for this winding; text reads left-to-right when facing the wall
+          const nx = area > 0 ? dz : -dz, nz = area > 0 ? -dx : dx;
+          const right = [nz, 0, -nx]; // viewer's right when looking at the wall
+          const mid = [(w.p[0] + w.q[0]) / 2 + nx * 0.08, bd.no ? h - size - 1.2 : Math.min(h - size - 1, 6), (w.p[1] + w.q[1]) / 2 + nz * 0.08];
+          pushText(lc, label, mid, right, [0, 1, 0], size, bd.no ? TEXT_DARK : [0.75, 0.1, 0.12]);
+        }
+      }
     }
     addPolygon(roofs.chunk(cx, cz), pts, h, roofColour, 0.25);
   }
+  tag('building', () => {
   walls.build(group);
+  decks.build(group);
+  lows.build(group);
   roofs.build(group);
+  });
+  tag('label', () => labels.build(group));
 
   // --- trees along the bigger roads ---
   const treeSpots = [];
@@ -318,7 +374,7 @@ export function buildWorld(graph, signals, data, scene) {
   }
   if (treeSpots.length) {
     const trunkGeo = new THREE.CylinderGeometry(0.18, 0.25, 2.4, 5).translate(0, 1.2, 0);
-    const crownGeo = new THREE.IcosahedronGeometry(2.2, 0).translate(0, 3.8, 0);
+    const crownGeo = new THREE.IcosahedronGeometry(2.4, 1).translate(0, 4.0, 0);
     const trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshLambertMaterial({ color: 0x6b4f35 }), treeSpots.length);
     const crowns = new THREE.InstancedMesh(crownGeo, new THREE.MeshLambertMaterial({ color: 0x3d7a34, flatShading: true }), treeSpots.length);
     const m = new THREE.Matrix4();
@@ -334,6 +390,8 @@ export function buildWorld(graph, signals, data, scene) {
     });
     trunks.computeBoundingSphere();
     crowns.computeBoundingSphere();
+    trunks.castShadow = crowns.castShadow = true;
+    trunks.userData.kind = crowns.userData.kind = 'tree';
     group.add(trunks, crowns);
   }
 
@@ -386,7 +444,7 @@ export function buildWorld(graph, signals, data, scene) {
 
   // --- traffic light hardware ---
   const lights = buildSignalHardware(graph, signals);
-  if (lights) group.add(lights.group);
+  if (lights) { lights.group.userData.kind = 'signal'; group.add(lights.group); }
 
   scene.add(group);
   const collision = new BuildingCollider(colliders);
@@ -428,32 +486,48 @@ function buildSignalHardware(graph, signals) {
   if (!signals.list.length) return null;
   const poleGeos = [];
   const lampPos = [];
-  const pole = new THREE.CylinderGeometry(0.08, 0.1, 3.4, 5).translate(0, 1.7, 0);
-  const box = new THREE.BoxGeometry(0.42, 1.15, 0.3).translate(0, 3.0, 0);
+  const pole = new THREE.CylinderGeometry(0.09, 0.11, 6.0, 8).translate(0, 3.0, 0);
+  const head = new THREE.BoxGeometry(0.38, 1.05, 0.26);
+  const backplate = new THREE.BoxGeometry(0.62, 1.3, 0.04);
+  const visor = new THREE.BoxGeometry(0.3, 0.04, 0.2);
+  const addHead = (m, x, y) => {
+    const t = new THREE.Matrix4().makeTranslation(x, y, 0);
+    const mm = m.clone().multiply(t);
+    poleGeos.push(head.clone().applyMatrix4(mm), backplate.clone().applyMatrix4(mm.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0, -0.15))));
+    for (let k = 0; k < 3; k++) {
+      poleGeos.push(visor.clone().applyMatrix4(mm.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0.47 - k * 0.32, 0.22))));
+      lampPos.push({ k, mat: mm.clone().multiply(new THREE.Matrix4().makeTranslation(0, 0.32 - k * 0.32, 0.135)) });
+    }
+  };
   for (const ap of signals.list) {
-    const off = graph.laneOffset(ap.edge, ap.dir, 0) + LANE_W / 2 + 0.9;
-    const p = graph.pointAt(ap.edge, ap.dir, ap.stopS + 0.5, off);
+    const n = graph.lanesFor(ap.edge, ap.dir);
+    const kerbOff = graph.laneOffset(ap.edge, ap.dir, 0) + LANE_W / 2 + 0.9;
+    const p = graph.pointAt(ap.edge, ap.dir, ap.stopS + 0.5, kerbOff);
     const rot = Math.atan2(-p.hx, -p.hz);
     const m = new THREE.Matrix4().makeRotationY(rot).setPosition(p.x, 0, p.z);
-    poleGeos.push(pole.clone().applyMatrix4(m), box.clone().applyMatrix4(m));
-    // lamps face drivers waiting at the line: red on top, amber, green
-    for (let k = 0; k < 3; k++) {
-      const lm = new THREE.Matrix4().makeRotationY(rot).setPosition(p.x, 0, p.z);
-      const local = new THREE.Vector3(0, 3.36 - k * 0.36, 0.16).applyMatrix4(lm);
-      lampPos.push({ ap, k, pos: local, rot });
+    poleGeos.push(pole.clone().applyMatrix4(m));
+    const first = lampPos.length;
+    addHead(m, 0, 2.9);
+    // multi-lane roads also get a head on an arm reaching over the lanes
+    if (n >= 2) {
+      const reach = Math.min(n * LANE_W * 0.65, 7);
+      // local +x points from the kerb pole out over the lanes
+      const arm = new THREE.CylinderGeometry(0.06, 0.06, reach, 6).rotateZ(Math.PI / 2).translate(reach / 2, 5.8, 0);
+      poleGeos.push(arm.applyMatrix4(m));
+      addHead(m, reach - 0.3, 5.1);
     }
+    for (let i = first; i < lampPos.length; i++) lampPos[i].ap = ap;
   }
   const group = new THREE.Group();
   const merged = mergeGeometries(poleGeos);
-  const hardware = new THREE.Mesh(merged, new THREE.MeshLambertMaterial({ color: 0x2d3033 }));
+  const hardware = new THREE.Mesh(merged, new THREE.MeshLambertMaterial({ color: 0x3a3d40 }));
+  hardware.castShadow = true;
   group.add(hardware);
-  const lampGeo = new THREE.CircleGeometry(0.14, 8);
+  const lampGeo = new THREE.CircleGeometry(0.12, 12);
   const lamps = new THREE.InstancedMesh(lampGeo, new THREE.MeshBasicMaterial({ color: 0xffffff }), lampPos.length);
   const m = new THREE.Matrix4();
   lampPos.forEach((l, i) => {
-    m.makeRotationY(l.rot);
-    m.setPosition(l.pos);
-    lamps.setMatrixAt(i, m);
+    lamps.setMatrixAt(i, l.mat);
   });
   lamps.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(lampPos.length * 3), 3);
   lamps.computeBoundingSphere();

@@ -1,6 +1,7 @@
 # DriveSG
 
-Learn to drive on real Singapore roads. DriveSG is a browser game with a low-poly, PS2-style look.
+Learn to drive on real Singapore roads. DriveSG is a browser game. With a Google key it shows the real 3D Sengkang;
+without one it draws its own version of the town from map data.
 It starts with **Sengkang** and the **Class 3A (automatic)** licence.
 
 It runs in any modern browser on a laptop or phone. You don't install anything.
@@ -29,7 +30,7 @@ It runs in any modern browser on a laptop or phone. You don't install anything.
 | Gears P R N D | `1` `2` `3` `4` (hold the brake) |
 | Indicators | `Q` left, `E` right, `F` hazard lights |
 | Handbrake | `Space` |
-| Camera | `C` |
+| Camera (8 views: chase, far, driver, bonnet, bumper, side, top, orbit) | `C`, or drag the screen to look around |
 | Pause | `Esc` |
 
 On a phone, drag the wheel on the left. The pedals are on the right: press higher on a pedal to press harder.
@@ -51,6 +52,29 @@ npm run dev      # starts the game; open the link it prints
 2. Merge changes into `main`. The **Publish game** workflow builds the game and puts it online at
    `https://<your-username>.github.io/drivesg/`.
 3. On your phone, open that link and choose **Add to Home Screen**. It then opens like an app.
+
+## Real 3D city (optional Google key)
+
+DriveSG can show Google's photorealistic 3D Sengkang behind its own roads, signs, lights and traffic.
+This needs **your own** Google Maps Platform key, and Google bills your account for use above the free monthly allowance.
+
+1. Go to <https://console.cloud.google.com/>, create a project and turn on billing.
+2. Open **APIs & Services → Library**, find **Map Tiles API** and click **Enable**.
+3. Open **APIs & Services → Credentials → Create credentials → API key**.
+4. Click the new key. Under **Application restrictions**, choose **Websites** and add
+   `https://abhiprata.github.io/*` and `http://localhost:5173/*`. Under **API restrictions**, choose **Map Tiles API**.
+5. Use the key in one of two ways:
+   - **Just for you:** in the game, open **Settings**, paste it into **Google Maps API key**.
+   - **For everyone who opens the link:** on GitHub, open **Settings → Secrets and variables → Actions → New repository secret**,
+     name it `GOOGLE_MAPS_KEY` and paste the key. The next publish uses it.
+
+Never paste the key into a file in this repo. If the key fails, the game switches back to its own buildings.
+Google tiles are streamed, not stored, so this mode needs internet.
+
+## Font
+
+The UI is set up for **Realtime Rounded**, a paid font. After buying a web licence, put
+`realtime-rounded-regular.woff2` and `realtime-rounded-bold.woff2` in `public/fonts/`. Until then it uses Nunito.
 
 ## Map data
 

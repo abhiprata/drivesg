@@ -1,7 +1,7 @@
 import { AREAS, downloadOverpass, convertOverpass } from './osm.js';
 import { buildFallbackMap } from './fallback.js';
 
-const CACHE_KEY = (id) => `drivesg-map-${id}-v1`;
+const CACHE_KEY = (id) => `drivesg-map-${id}-v2`;
 
 // Order: baked file shipped with the app, then a copy saved on this device,
 // then a live download from OpenStreetMap, then the practice town.
