@@ -30,7 +30,9 @@ export function overpassQuery(area) {
   way["building"](${bb});
   way["leisure"="park"](${bb});
   way["natural"="water"](${bb});
-  node["highway"="traffic_signals"](${bb});
+  way["railway"~"^(light_rail|subway|rail)$"](${bb});
+  node["highway"~"^(traffic_signals|stop|give_way|crossing|bus_stop)$"](${bb});
+  node["railway"~"^(station|halt)$"](${bb});
 );
 out body;
 >;
@@ -79,11 +81,13 @@ export function convertOverpass(json, area) {
 
   const latlon = new Map();
   const signalIds = [];
+  const pointIds = []; // stop / give-way / crossing / bus stop / station nodes
   const ways = [];
   for (const el of json.elements || []) {
     if (el.type === 'node') {
       latlon.set(el.id, [el.lat, el.lon]);
-      if (el.tags && el.tags.highway === 'traffic_signals') signalIds.push(el.id);
+      if (el.tags && el.tags.highway === 'traffic_signals') signalIds.push(el);
+      else if (el.tags && (el.tags.highway || el.tags.railway)) pointIds.push(el);
     } else if (el.type === 'way' && el.tags) {
       ways.push(el);
     }
@@ -103,6 +107,7 @@ export function convertOverpass(json, area) {
   };
 
   const roads = [];
+  const rail = [];
   const buildings = [];
   const areas = [];
 
@@ -151,7 +156,18 @@ export function convertOverpass(json, area) {
         const levels = parseNumber(t['building:levels']);
         if (levels) h = levels * 3 + 1;
       }
-      buildings.push({ p: pts, h: r1(h), k: t.building });
+      const b = { p: pts, h: r1(h), k: t.building };
+      if (t['addr:housenumber']) b.no = t['addr:housenumber'];
+      if (t.name) b.nm = t.name;
+      buildings.push(b);
+    } else if (t.railway) {
+      if (t.tunnel && t.tunnel !== 'no') continue;
+      const pts = [];
+      for (const id of way.nodes) {
+        const ll = latlon.get(id);
+        if (ll) pts.push(project(ll[0], ll[1]));
+      }
+      if (pts.length >= 2) rail.push({ t: t.railway, p: pts, up: t.bridge && t.bridge !== 'no' ? 1 : 0, nm: t.name || '' });
     } else if (t.leisure === 'park' || t.natural === 'water') {
       const pts = [];
       for (const id of way.nodes) {
@@ -162,14 +178,33 @@ export function convertOverpass(json, area) {
     }
   }
 
+  // Traffic lights stay exactly where they are mapped. d = which way of travel they face:
+  // 'f' forward along the road, 'b' backward, '' both / at the junction itself.
   const signals = [];
-  for (const id of signalIds) {
-    const i = roadIndex.get(id);
-    if (i !== undefined) signals.push(i);
+  for (const el of signalIds) {
+    const i = roadIndex.get(el.id);
+    if (i === undefined) continue;
+    const dirTag = el.tags['traffic_signals:direction'] || el.tags.direction || '';
+    const d = dirTag === 'forward' ? 'f' : dirTag === 'backward' ? 'b' : '';
+    signals.push({ i, d, x: el.tags.crossing === 'traffic_signals' || el.tags.traffic_signals === 'crossing' ? 1 : 0 });
+  }
+  const points = [];
+  for (const el of pointIds) {
+    const t = el.tags;
+    const kind = t.railway ? 'station' : t.highway;
+    const pt = { k: kind, p: project(el.lat, el.lon) };
+    const i = roadIndex.get(el.id);
+    if (i !== undefined) pt.i = i;
+    if (t.name) pt.nm = t.name;
+    if (kind === 'bus_stop' && t.ref) pt.ref = t.ref;
+    if (kind === 'crossing' && t.crossing) pt.c = t.crossing;
+    const dirTag = t.direction || '';
+    if (dirTag === 'forward' || dirTag === 'backward') pt.d = dirTag[0];
+    points.push(pt);
   }
 
   return {
-    v: 1,
+    v: 2,
     id: area.id,
     name: area.name,
     source: 'osm',
@@ -179,6 +214,8 @@ export function convertOverpass(json, area) {
     nodes,
     roads,
     signals,
+    points,
+    rail,
     buildings,
     areas,
   };
