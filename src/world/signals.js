@@ -90,9 +90,39 @@ export class SignalSystem {
           // travel distance to the light along this direction
           const s = dir > 0 ? sForward : e.len - sForward;
           if (s < 2) continue; // the light is behind you at the start of this piece of road
+          const last = e.ids.length - 1;
+          const inCluster = (gid) => g.nodes[gid].signal === cluster;
+          // no stop lines in the middle of a big junction (the short links between its nodes)
+          if (cluster.type === 'junction' && inCluster(e.a) && inCluster(e.b)) continue;
+          if (isJunction && !((dir > 0 && k === last) || (dir < 0 && k === 0))) continue;
+          // a light mapped on a two-way road just before a junction only faces traffic
+          // heading INTO the junction, not traffic that has just left it
+          if (!e.oneway && !sig.d && cluster.type === 'junction' && !isJunction) {
+            const p0 = g.pointAt(e, dir, Math.max(0, s - 6), 0, {});
+            const p1 = g.pointAt(e, dir, Math.min(e.len, s + 6), 0, {});
+            if (Math.hypot(p1.x - cluster.x, p1.z - cluster.z) > Math.hypot(p0.x - cluster.x, p0.z - cluster.z)) continue;
+          }
           const back = isJunction ? this.graph.trimEnd(e, dir) + 1.5 : 1.5;
           const stopS = Math.max(1, s - back);
           this.addApproach(e, dir, stopS, cluster);
+        }
+      }
+    }
+    // Map data often has lights on only some arms of a signalised junction.
+    // Real junctions control every arm, so add a stop line on any arm that is missing one.
+    for (const c of this.clusters) {
+      if (c.type !== 'junction') continue;
+      for (const id of c.nodes) {
+        for (const eid of g.nodes[id].edges) {
+          const e = g.edges[eid];
+          if (g.nodes[e.a].signal === c && g.nodes[e.b].signal === c) continue;
+          const dirs = [];
+          if (e.b === id) dirs.push(1);
+          if (e.a === id && !e.oneway) dirs.push(-1);
+          for (const dir of dirs) {
+            const has = this.all(e, dir).some((a) => a.stopS > e.len - g.trimEnd(e, dir) - 45);
+            if (!has) this.addApproach(e, dir, Math.max(e.len * 0.3, e.len - g.trimEnd(e, dir) - 1.5), c);
+          }
         }
       }
     }

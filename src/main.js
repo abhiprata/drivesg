@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import './style.css';
 import { loadMap } from './map/loader.js';
-import { RoadGraph, LANE_W } from './world/graph.js';
+import { RoadGraph } from './world/graph.js';
 import { SignalSystem } from './world/signals.js';
 import { buildWorld } from './world/build.js';
+import { setMaxAnisotropy } from './world/textures.js';
+import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { CarPhysics } from './car/physics.js';
-import { createCar } from './car/model.js';
+import { createCar, setCarEnvironment } from './car/model.js';
 import { Traffic } from './traffic/ai.js';
 import { Input } from './input.js';
 import { RuleMonitor } from './rules.js';
@@ -15,87 +17,188 @@ import { Sound } from './sound.js';
 
 const $ = (id) => document.getElementById(id);
 
+// Use Realtime Rounded when its licensed files are shipped in public/fonts/.
+(async () => {
+  try {
+    const base = import.meta.env.BASE_URL + 'fonts/';
+    const res = await fetch(base + 'realtime-rounded-regular.woff2', { method: 'HEAD' });
+    if (!res.ok || !(res.headers.get('content-type') || '').includes('font')) return;
+    for (const [file, weight] of [['realtime-rounded-regular.woff2', 400], ['realtime-rounded-bold.woff2', 700]]) {
+      const face = new FontFace('Realtime Rounded', `url(${base}${file})`, { weight: String(weight) });
+      document.fonts.add(await face.load());
+    }
+  } catch { /* stay on the free font */ }
+})();
+
 // ---------- settings (kept on this device) ----------
-const DEFAULTS = { graphics: 'retro', traffic: 'normal', touch: 'auto', sound: 'on', camera: 'chase' };
+const isTouchDevice = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+const DEFAULTS = { graphics: isTouchDevice ? 'medium' : 'high', traffic: 'normal', touch: 'auto', sound: 'on', camera: 'chase', mirror: 'on' };
 function loadSettings() {
-  try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('drivesg-settings') || '{}') }; } catch { return { ...DEFAULTS }; }
+  try {
+    const saved = JSON.parse(localStorage.getItem('drivesg-settings') || '{}');
+    if (saved.graphics === 'retro' || saved.graphics === 'sharp') delete saved.graphics; // old options
+    return { ...DEFAULTS, ...saved };
+  } catch { return { ...DEFAULTS }; }
 }
 function saveSettings() {
   try { localStorage.setItem('drivesg-settings', JSON.stringify(settings)); } catch { /* private mode */ }
 }
 const settings = loadSettings();
-const isTouchDevice = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
 const useTouch = () => settings.touch === 'on' || (settings.touch === 'auto' && isTouchDevice);
 const TRAFFIC = { off: 0, low: 14, normal: isTouchDevice ? 24 : 36, busy: isTouchDevice ? 36 : 60 };
 
-// ---------- renderer ----------
+// ---------- renderer, sky, sun ----------
 const canvas = $('view');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+setMaxAnisotropy(Math.min(8, renderer.capabilities.getMaxAnisotropy()));
 const scene = new THREE.Scene();
-const SKY = new THREE.Color(0xa9c8e6);
-scene.background = SKY;
-scene.fog = new THREE.Fog(SKY, 120, 420);
-const camera = new THREE.PerspectiveCamera(62, 1, 0.3, 700);
-scene.add(new THREE.HemisphereLight(0xdfefff, 0x5d6b4a, 1.6));
-const sun = new THREE.DirectionalLight(0xfff1d6, 1.9);
-sun.position.set(0.5, 1, 0.35);
-scene.add(sun);
-scene.add(makeSky());
+const HAZE = new THREE.Color(0xc4d3df);
+scene.fog = new THREE.Fog(HAZE, 160, 820);
+const camera = new THREE.PerspectiveCamera(60, 1, 0.12, 2400);
+scene.add(new THREE.HemisphereLight(0xdbe8ff, 0x7a7262, 1.7));
+const sun = new THREE.DirectionalLight(0xfff0d8, 3.0);
+const SUN_DIR = new THREE.Vector3(0.45, 0.8, 0.38).normalize();
+sun.shadow.camera.left = -70; sun.shadow.camera.right = 70;
+sun.shadow.camera.top = 70; sun.shadow.camera.bottom = -70;
+sun.shadow.camera.near = 10; sun.shadow.camera.far = 400;
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.4;
+scene.add(sun, sun.target);
+
+const sky = new Sky();
+sky.scale.setScalar(2000);
+const skyU = sky.material.uniforms;
+skyU.turbidity.value = 6;
+skyU.rayleigh.value = 1.4;
+skyU.mieCoefficient.value = 0.004;
+skyU.mieDirectionalG.value = 0.8;
+skyU.sunPosition.value.copy(SUN_DIR);
+// drawn first: the ground layers don't write depth, so anything drawn before them would cover them
+sky.renderOrder = -100;
+scene.add(sky);
+// reflections for car paint and glass, taken from the sky
+{
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  // a soft sky gradient (the real sky shader is far too bright for reflections)
+  const g = new THREE.SphereGeometry(100, 24, 12);
+  const cols = [];
+  const top = new THREE.Color(0x6f9ccc), hor = new THREE.Color(0xd8e2ea), low = new THREE.Color(0x4a4a46);
+  for (let i = 0; i < g.attributes.position.count; i++) {
+    const y = g.attributes.position.getY(i) / 100;
+    const c = y >= 0 ? hor.clone().lerp(top, Math.pow(y, 0.7)) : hor.clone().lerp(low, Math.min(1, -y * 4));
+    cols.push(c.r, c.g, c.b);
+  }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+  envScene.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide })));
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(90, 16).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x55574f }));
+  ground.position.y = -1;
+  envScene.add(ground);
+  // only the cars use it (paint and glass reflections)
+  setCarEnvironment(pmrem.fromScene(envScene, 0, 0.1, 500).texture);
+}
+
 scene.add(camera);
 const cockpit = makeCockpit();
 camera.add(cockpit.group);
 
-// A simple dashboard and steering wheel for the driver's-seat camera.
+// Dashboard, steering wheel and pillars for the in-car cameras (right-hand drive).
 function makeCockpit() {
   const group = new THREE.Group();
-  const dark = new THREE.MeshLambertMaterial({ color: 0x23262a, flatShading: true });
-  const dash = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.5, 0.6), dark);
-  dash.position.set(-0.45, -0.8, -0.95);
+  const dark = new THREE.MeshStandardMaterial({ color: 0x1c1e21, roughness: 0.85 });
+  const trim = new THREE.MeshStandardMaterial({ color: 0x2c2f33, roughness: 0.6 });
+  const dash = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.32, 0.7), dark);
+  dash.position.set(-0.4, -0.76, -0.98);
+  dash.rotation.x = 0.12;
   group.add(dash);
-  const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.4, 0.08), dark);
-  pillar.position.set(0.62, 0.05, -0.9);
-  pillar.rotation.z = -0.35;
-  group.add(pillar);
+  const hood = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.18, 0.25), dark);
+  hood.position.set(0, -0.54, -0.74);
+  group.add(hood);
+  for (const [x, rz] of [[0.72, -0.42], [-1.42, 0.42]]) {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1.6, 0.09), trim);
+    pillar.position.set(x, 0.12, -0.92);
+    pillar.rotation.z = rz;
+    pillar.rotation.x = -0.25;
+    group.add(pillar);
+  }
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.06, 0.4), trim);
+  roof.position.set(-0.35, 0.56, -0.85);
+  group.add(roof);
   const wheel = new THREE.Group();
-  wheel.add(new THREE.Mesh(new THREE.TorusGeometry(0.19, 0.025, 5, 14), dark));
-  const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.035, 0.02), dark);
+  wheel.add(new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.022, 10, 32), dark));
+  const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.04, 0.02), dark);
   wheel.add(spoke);
-  const mark = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.05, 0.03), new THREE.MeshBasicMaterial({ color: 0xe8413c }));
-  mark.position.y = 0.19;
-  wheel.add(mark);
-  wheel.position.set(0, -0.46, -0.55);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.04, 16).rotateX(Math.PI / 2), trim);
+  wheel.add(hub);
+  wheel.position.set(0, -0.5, -0.56);
   wheel.rotation.x = -0.35;
   group.add(wheel);
+  // speed readout on the dash
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 128;
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const cluster = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.12), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+  cluster.position.set(0, -0.56, -0.82);
+  cluster.rotation.x = -0.2;
+  group.add(cluster);
   group.visible = false;
-  return { group, wheel };
+  return {
+    group, wheel,
+    setSpeed(kmh, gear) {
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#0b0c0e'; ctx.fillRect(0, 0, 256, 128);
+      ctx.fillStyle = '#e8f1ff';
+      ctx.font = '700 72px Nunito, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(Math.round(kmh)), 110, 88);
+      ctx.font = '700 34px Nunito, sans-serif';
+      ctx.fillStyle = '#8fb3ff';
+      ctx.fillText(gear, 214, 86);
+      tex.needsUpdate = true;
+    },
+  };
 }
 
-function makeSky() {
-  const geo = new THREE.SphereGeometry(650, 16, 8);
-  const colors = [];
-  const top = new THREE.Color(0x4f86c6), hor = SKY.clone();
-  const p = geo.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const t = Math.max(0, p.getY(i) / 650);
-    const c = hor.clone().lerp(top, Math.pow(t, 0.6));
-    colors.push(c.r, c.g, c.b);
-  }
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  const sky = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }));
-  sky.renderOrder = -20;
-  sky.name = 'sky';
-  return sky;
-}
+// Rear-view mirror: render behind the car into a small texture, then draw it flipped.
+const mirror = (() => {
+  const rt = new THREE.WebGLRenderTarget(512, 160, { samples: 2 });
+  rt.texture.colorSpace = THREE.SRGBColorSpace;
+  const cam = new THREE.PerspectiveCamera(36, 512 / 160, 0.3, 600);
+  const overlay = new THREE.Scene();
+  const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const mat = new THREE.MeshBasicMaterial({ map: rt.texture, toneMapped: false });
+  rt.texture.wrapS = THREE.RepeatWrapping;
+  rt.texture.repeat.x = -1; // mirror image
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+  overlay.add(quad);
+  const frameMat = new THREE.MeshBasicMaterial({ color: 0x111214 });
+  const border = new THREE.Mesh(new THREE.PlaneGeometry(2.08, 2.2), frameMat);
+  border.position.z = -0.5;
+  overlay.add(border);
+  return { rt, cam, overlay, ortho };
+})();
 
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
-  // The retro look renders at a low resolution and lets the browser scale it up with hard pixels.
-  const scale = settings.graphics === 'retro' ? Math.max(0.35, Math.min(0.55, 480 / h)) : Math.min(window.devicePixelRatio, 2);
-  renderer.setPixelRatio(scale);
+  const q = settings.graphics;
+  const ratio = q === 'high' ? Math.min(window.devicePixelRatio, 2) : q === 'medium' ? Math.min(window.devicePixelRatio, 1.25) : 0.75;
+  renderer.setPixelRatio(ratio);
   renderer.setSize(w, h, false);
+  renderer.shadowMap.enabled = q !== 'low';
+  sun.castShadow = q !== 'low';
+  const size = q === 'high' ? 2048 : 1024;
+  if (sun.shadow.mapSize.x !== size) {
+    sun.shadow.mapSize.set(size, size);
+    if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+  }
+  scene.traverse((o) => { if (o.material) o.material.needsUpdate = true; });
   camera.aspect = w / h;
-  camera.fov = w < h ? 75 : 62;
+  camera.fov = w < h ? 72 : 58;
   camera.updateProjectionMatrix();
 }
 window.addEventListener('resize', resize);
@@ -134,7 +237,7 @@ async function ensureGame() {
   scene.add(view.group);
   const traffic = new Traffic(graph, signals, scene, TRAFFIC[settings.traffic] ?? 36);
   const rules = new RuleMonitor(graph, signals, (f) => {
-    if (f.pts > 0) { toast(`${f.text}  −${f.pts}`, 'bad'); sound.beep(220, 0.18); } else toast(f.text, '');
+    if (f.pts > 0) { toast(`${f.text} · −${f.pts}`, 'bad'); sound.beep(220, 0.18); } else toast(f.text, '');
   });
   game = { graph, signals, world, car, view, traffic, rules, indicator: null, hazard: false, blink: 0, camMode: settings.camera, camPos: new THREE.Vector3(), hudTimer: 0 };
   $('attribution').textContent = mapData.source === 'osm' ? '© OpenStreetMap contributors' : 'Practice town (real map not loaded)';
@@ -142,6 +245,7 @@ async function ensureGame() {
   status.textContent = '';
   spawnPlayer(true);
   window.__drivesg = game; // handy for testing and debugging
+  window.__three = { scene, renderer, sun, camera };
   return game;
 }
 
@@ -151,10 +255,14 @@ function spawnPlayer(first = false) {
   const near = first ? null : graph.nearest(car.x, car.z, 400);
   if (near) best = { e: near.edge, s: near.s };
   else {
+    // start near Compass One / Sengkang MRT, the heart of the town, when we know where it is
+    const landmark = (mapData.buildings || []).find((bd) => bd.nm === 'Compass One');
+    const tx = landmark ? landmark.p.reduce((a, p) => a + p[0], 0) / landmark.p.length : 0;
+    const tz = landmark ? landmark.p.reduce((a, p) => a + p[1], 0) / landmark.p.length : 0;
     for (const e of graph.edges) {
-      if (e.len < 70 || e.type === 'motorway' || e.type === 'trunk') continue;
+      if (e.len < 60 || e.type === 'motorway' || e.type === 'trunk') continue;
       const mid = e.pts[Math.floor(e.pts.length / 2)];
-      const score = -Math.hypot(mid[0], mid[1]) + (e.type === 'residential' || e.type === 'tertiary' ? 300 : 0) + (e.oneway ? -100 : 0);
+      const score = -Math.hypot(mid[0] - tx, mid[1] - tz) + (e.name ? 60 : 0) + (e.rank >= 2 ? 40 : 0);
       if (score > bestScore) { bestScore = score; best = { e, s: e.len / 2 }; }
     }
   }
@@ -191,13 +299,41 @@ input.on('indicatorLeft', () => { if (game) { game.indicator = game.indicator ==
 input.on('indicatorRight', () => { if (game) { game.indicator = game.indicator === 'right' ? null : 'right'; sound.tick(); } });
 input.on('hazard', () => { if (game) game.hazard = !game.hazard; });
 input.on('horn', () => sound.horn());
-const CAMS = ['chase', 'driver', 'top'];
-input.on('camera', () => {
+const CAMS = [
+  ['chase', 'Behind'], ['far', 'Behind, far'], ['driver', "Driver's seat"], ['bonnet', 'Bonnet'],
+  ['bumper', 'Bumper'], ['side', 'Side'], ['top', 'Top-down'], ['orbit', 'Cinematic'],
+];
+let camLabelTimer = null;
+function nextCamera() {
   if (!game) return;
-  game.camMode = CAMS[(CAMS.indexOf(game.camMode) + 1) % CAMS.length];
-  settings.camera = game.camMode; saveSettings();
-  toast(`Camera: ${game.camMode === 'driver' ? "driver's seat" : game.camMode}`, '', 1500);
-});
+  const i = CAMS.findIndex((c) => c[0] === game.camMode);
+  const [mode, label] = CAMS[(i + 1) % CAMS.length];
+  game.camMode = mode;
+  game.look = 0;
+  settings.camera = mode; saveSettings();
+  const el = $('cam-label');
+  el.textContent = label;
+  el.classList.add('show');
+  clearTimeout(camLabelTimer);
+  camLabelTimer = setTimeout(() => el.classList.remove('show'), 1400);
+}
+input.on('camera', nextCamera);
+$('cam-btn').onclick = nextCamera;
+
+// Look around: drag on the open screen (mouse or finger). It eases back when you let go.
+{
+  let dragging = null, lastX = 0;
+  canvas.addEventListener('pointerdown', (e) => { dragging = e.pointerId; lastX = e.clientX; });
+  canvas.addEventListener('pointermove', (e) => {
+    if (dragging !== e.pointerId || !game) return;
+    game.look = Math.max(-2.6, Math.min(2.6, (game.look || 0) - (e.clientX - lastX) * 0.006));
+    lastX = e.clientX;
+  });
+  const up = (e) => { if (dragging === e.pointerId) dragging = null; };
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+  window.__lookDragging = () => dragging !== null;
+}
 input.on('pause', () => { if (running) setPaused(!paused); });
 
 function setPaused(p) {
@@ -216,8 +352,8 @@ function frame(now) {
   requestAnimationFrame(frame);
   let dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  if (!running || !game) { renderer.render(scene, camera); return; }
-  if (paused) { renderer.render(scene, camera); return; }
+  if (!running || !game) { renderFrame(); return; }
+  if (paused) { renderFrame(); return; }
 
   input.update(dt);
   const { car, traffic, rules, signals, world } = game;
@@ -260,7 +396,7 @@ function frame(now) {
   updateCamera(dt);
   game.hudTimer -= dt;
   if (game.hudTimer <= 0) { game.hudTimer = 0.1; updateHud(L, R); }
-  renderer.render(scene, camera);
+  renderFrame();
 }
 
 function resolveCollisions() {
@@ -285,28 +421,98 @@ function resolveCollisions() {
 function updateCamera(dt) {
   const { car, view } = game;
   const fx = Math.sin(car.h), fz = Math.cos(car.h);
-  view.group.visible = game.camMode !== 'driver';
-  cockpit.group.visible = game.camMode === 'driver';
-  if (game.camMode === 'driver') {
-    cockpit.wheel.rotation.z = car.steer / 0.62 * 2.4;
-    // right-hand drive: the driver sits on the right (local -x)
-    const rx = -Math.cos(car.h), rz = Math.sin(car.h);
-    camera.position.set(car.x + rx * 0.38 + fx * 0.1, 1.22, car.z + rz * 0.38 + fz * 0.1);
-    camera.lookAt(camera.position.x + fx * 10 + car.steer * 2 * Math.cos(car.h), 1.0, camera.position.z + fz * 10 - car.steer * 2 * Math.sin(car.h));
+  const rx = -Math.cos(car.h), rz = Math.sin(car.h); // car's right side
+  const mode = game.camMode;
+  if (!window.__lookDragging()) game.look = (game.look || 0) * Math.exp(-dt * 2.5);
+  const look = game.look || 0;
+  const inCar = mode === 'driver';
+  view.group.visible = !inCar;
+  cockpit.group.visible = inCar;
+  camera.fov = mode === 'driver' || mode === 'bonnet' || mode === 'bumper' ? (camera.aspect < 1 ? 78 : 66) : camera.aspect < 1 ? 72 : 58;
+  camera.updateProjectionMatrix();
+  const lookDir = (yaw) => [Math.sin(car.h + yaw), Math.cos(car.h + yaw)];
+
+  if (mode === 'driver' || mode === 'bonnet' || mode === 'bumper') {
+    let p;
+    if (mode === 'driver') {
+      cockpit.wheel.rotation.z = (car.steer / 0.62) * 2.4;
+      p = [car.x + rx * 0.37 + fx * 0.05, 1.2, car.z + rz * 0.37 + fz * 0.05]; // right-hand drive
+    } else if (mode === 'bonnet') p = [car.x + fx * 0.9, 1.25, car.z + fz * 0.9];
+    else p = [car.x + fx * 2.4, 0.55, car.z + fz * 2.4];
+    camera.position.set(...p);
+    const [lx, lz] = lookDir(look + car.steer * 0.25);
+    camera.lookAt(p[0] + lx * 10, p[1] - 0.25, p[2] + lz * 10);
     return;
   }
-  if (game.camMode === 'top') {
-    tmpV.set(car.x - fx * 6, 55, car.z - fz * 6);
+  if (mode === 'top') {
+    tmpV.set(car.x - fx * 8, 70, car.z - fz * 8);
     game.camPos.lerp(tmpV, Math.min(1, dt * 4));
     camera.position.copy(game.camPos);
-    camera.lookAt(car.x + fx * 6, 0, car.z + fz * 6);
+    camera.lookAt(car.x + fx * 8, 0, car.z + fz * 8);
     return;
   }
+  if (mode === 'side') {
+    const [lx, lz] = lookDir(-Math.PI / 2 + look);
+    tmpV.set(car.x - lx * 6, 1.6, car.z - lz * 6);
+    game.camPos.lerp(tmpV, 1 - Math.exp(-dt * 6));
+    camera.position.copy(game.camPos);
+    camera.lookAt(car.x, 0.9, car.z);
+    return;
+  }
+  if (mode === 'orbit') {
+    game.orbit = (game.orbit || 0) + dt * 0.25;
+    const a = car.h + game.orbit + look;
+    tmpV.set(car.x + Math.sin(a) * 9, 2.2 + Math.sin(game.orbit * 0.7) * 1.2, car.z + Math.cos(a) * 9);
+    game.camPos.lerp(tmpV, 1 - Math.exp(-dt * 3));
+    camera.position.copy(game.camPos);
+    camera.lookAt(car.x, 0.8, car.z);
+    return;
+  }
+  const far = mode === 'far';
   const back = car.gear === 'R' && car.vx < -0.5 ? -1 : 1;
-  tmpV.set(car.x - fx * 7.2 * back, 2.9, car.z - fz * 7.2 * back);
-  game.camPos.lerp(tmpV, 1 - Math.exp(-dt * 5));
+  const [lx, lz] = lookDir(look + (back < 0 ? Math.PI : 0));
+  const dist = far ? 11 : 6.4, height = far ? 4.2 : 2.4;
+  tmpV.set(car.x - lx * dist, height, car.z - lz * dist);
+  game.camPos.lerp(tmpV, 1 - Math.exp(-dt * (far ? 4 : 6)));
   camera.position.copy(game.camPos);
-  camera.lookAt(car.x + fx * 3, 1.1, car.z + fz * 3);
+  camera.lookAt(car.x + fx * 3, 1.0, car.z + fz * 3);
+}
+
+function renderFrame() {
+  if (game && sun.castShadow) {
+    // the shadow box follows the car so shadows stay sharp nearby
+    const { car } = game;
+    sun.target.position.set(car.x, 0, car.z);
+    sun.position.set(car.x + SUN_DIR.x * 200, SUN_DIR.y * 200, car.z + SUN_DIR.z * 200);
+  }
+  sky.position.copy(camera.position);
+  renderer.setRenderTarget(null);
+  renderer.render(scene, camera);
+  const wantMirror = running && !paused && game && settings.mirror === 'on' && ['driver', 'bonnet', 'bumper'].includes(game.camMode);
+  if (wantMirror) {
+    const { car } = game;
+    const fx = Math.sin(car.h), fz = Math.cos(car.h);
+    mirror.cam.position.set(car.x - fx * 0.2, 1.3, car.z - fz * 0.2);
+    mirror.cam.lookAt(car.x - fx * 20, 1.0, car.z - fz * 20);
+    game.view.group.visible = false;
+    cockpit.group.visible = false;
+    renderer.setRenderTarget(mirror.rt);
+    renderer.render(scene, mirror.cam);
+    renderer.setRenderTarget(null);
+    cockpit.group.visible = game.camMode === 'driver';
+    // draw the mirror at the top centre of the screen
+    const W = renderer.domElement.clientWidth, H = renderer.domElement.clientHeight;
+    const mw = Math.min(340, W * 0.34), mh = mw * (160 / 512);
+    const x = (W - mw) / 2, y = H - mh - 10;
+    renderer.autoClear = false;
+    renderer.setViewport(x, y, mw, mh);
+    renderer.setScissor(x, y, mw, mh);
+    renderer.setScissorTest(true);
+    renderer.render(mirror.overlay, mirror.ortho);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, W, H);
+    renderer.autoClear = true;
+  }
 }
 
 // ---------- HUD ----------
@@ -318,17 +524,15 @@ function updateHud(L, R) {
   const road = rules.road;
   const limit = road ? road.edge.limit : 50;
   $('limit').textContent = limit;
-  $('limit').parentElement.classList.toggle('over', car.kmh > limit + 2);
+  $('limit-badge').classList.toggle('over', car.kmh > limit + 2);
   $('road-name').textContent = road ? (road.edge.name || roadKind(road.edge.type)) : 'Off road';
-  $('score').textContent = rules.score;
-  $('fault-count').textContent = `${rules.faults.length} fault${rules.faults.length === 1 ? '' : 's'}`;
-  for (const s of $('gear-display').children) s.classList.toggle('on', s.dataset.g === car.gear);
-  const d = $('gear-display').querySelector('[data-g="D"]');
-  d.textContent = car.gear === 'D' ? `D${car.gearIndex + 1}` : 'D';
+  $('score-line').textContent = rules.faults.length ? `${rules.score} · ${rules.faults.length} fault${rules.faults.length === 1 ? '' : 's'}` : `${rules.score}`;
+  $('gear').textContent = car.gear === 'D' ? `D${car.gearIndex + 1}` : car.gear;
+  for (const b of document.querySelectorAll('#touch-gears button')) b.classList.toggle('on', b.dataset.g === car.gear);
   $('ind-left').classList.toggle('on', L);
   $('ind-right').classList.toggle('on', R);
-  $('rpm-bar').style.width = `${Math.min(100, (car.rpm / 6500) * 100)}%`;
-  drawMinimap(graph, car);
+  if (game.camMode === 'driver') cockpit.setSpeed(car.kmh, car.gear === 'D' ? 'D' : car.gear);
+  if (!useTouch() || window.innerWidth > 700) drawMinimap(graph, car);
 }
 
 function roadKind(t) {
@@ -347,14 +551,14 @@ function drawMinimap(graph, car) {
   mctx.lineCap = 'round';
   const edges = graph.edgesNear(car.x, car.z, 260);
   for (const e of edges) {
-    mctx.strokeStyle = e.rank >= 3 ? '#e9d48a' : '#d7dde3';
+    mctx.strokeStyle = e.rank >= 3 ? 'rgba(255,255,255,0.95)' : 'rgba(255,255,255,0.55)';
     mctx.lineWidth = Math.max(4, e.width);
     mctx.beginPath();
     e.pts.forEach((p, i) => (i ? mctx.lineTo(p[0], p[1]) : mctx.moveTo(p[0], p[1])));
     mctx.stroke();
   }
   for (const c of game.traffic.cars) {
-    mctx.fillStyle = '#7fb2ff';
+    mctx.fillStyle = 'rgba(140,180,255,0.9)';
     mctx.fillRect(c.x - 3, c.z - 3, 6, 6);
   }
   for (const ap of game.signals.list) {
@@ -366,7 +570,7 @@ function drawMinimap(graph, car) {
   }
   mctx.restore();
   // the player arrow, always pointing up
-  mctx.fillStyle = '#e8413c';
+  mctx.fillStyle = '#ff4d4f';
   mctx.beginPath();
   mctx.moveTo(W / 2, H / 2 - 9); mctx.lineTo(W / 2 + 6, H / 2 + 6); mctx.lineTo(W / 2, H / 2 + 3); mctx.lineTo(W / 2 - 6, H / 2 + 6);
   mctx.closePath(); mctx.fill();
@@ -397,7 +601,7 @@ async function startDrive() {
   setPaused(false);
   if (!game.welcomed) {
     game.welcomed = true;
-    setTimeout(() => toast(useTouch() ? 'Hold BRAKE and tap D to drive. Signal with ◀ ▶.' : 'Hold S (brake) and press 4 for Drive. Q / E to signal.', 'good', 7000), 400);
+    setTimeout(() => toast(useTouch() ? 'Hold Brake and tap D to drive' : 'Hold S (brake) and press 4 for Drive', 'good', 6000), 400);
   }
 }
 
@@ -413,7 +617,7 @@ $('btn-quit').onclick = () => {
 $('btn-signs').onclick = $('btn-pause-signs').onclick = () => openSheet('Road signs', signsHtml());
 $('btn-controls').onclick = $('btn-pause-controls').onclick = () => openSheet('Controls', controlsHtml());
 $('btn-quiz').onclick = () => startQuiz();
-$('btn-settings').onclick = () => openSettings();
+$('btn-settings').onclick = $('btn-pause-settings').onclick = () => openSettings();
 $('btn-faults').onclick = () => openSheet('This drive', faultsHtml());
 $('sheet-close').onclick = closeSheet;
 
@@ -435,7 +639,8 @@ function controlsHtml() {
   <tr><td>Gears P R N D</td><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd>, or <kbd>Z</kbd> / <kbd>X</kbd>. Hold the brake to shift.</td></tr>
   <tr><td>Indicators</td><td><kbd>Q</kbd> left, <kbd>E</kbd> right, <kbd>F</kbd> hazard lights</td></tr>
   <tr><td>Handbrake</td><td><kbd>Space</kbd></td></tr>
-  <tr><td>Camera</td><td><kbd>C</kbd> (behind, driver's seat, top)</td></tr>
+  <tr><td>Camera</td><td><kbd>C</kbd> or the camera button: behind, far, driver's seat, bonnet, bumper, side, top-down, cinematic</td></tr>
+  <tr><td>Look around</td><td>Drag on the screen</td></tr>
   <tr><td>Horn / pause</td><td><kbd>H</kbd> / <kbd>Esc</kbd></td></tr>
   <tr><td>Phone or tablet</td><td>Steering wheel on the left (drag it round), pedals on the right (press higher for more), gear buttons P R N D.</td></tr>
   <tr><td>Game controller</td><td>Right trigger gas, left trigger brake, left stick steer, bumpers signal, D-pad gears.</td></tr>
@@ -454,7 +659,8 @@ function faultsHtml() {
 function openSettings() {
   const sel = (key, label, opts) => `<div class="setting"><span>${label}</span><select data-key="${key}">${opts.map(([v, t]) => `<option value="${v}" ${settings[key] === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>`;
   openSheet('Settings', [
-    sel('graphics', 'Graphics', [['retro', 'Retro (PS2 pixels)'], ['sharp', 'Sharp']]),
+    sel('graphics', 'Graphics', [['high', 'High (sharp, soft shadows)'], ['medium', 'Medium'], ['low', 'Low (fastest)']]),
+    sel('mirror', 'Rear-view mirror', [['on', 'On'], ['off', 'Off']]),
     sel('traffic', 'Traffic', [['off', 'None'], ['low', 'Light'], ['normal', 'Normal'], ['busy', 'Busy']]),
     sel('touch', 'Touch controls', [['auto', 'Automatic'], ['on', 'Always on'], ['off', 'Off']]),
     sel('sound', 'Sound', [['on', 'On'], ['off', 'Off']]),
