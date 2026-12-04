@@ -1,0 +1,37 @@
+# Downloads the real Sengkang roads, buildings and traffic lights from OpenStreetMap
+# and saves them into the repo (public/data/sengkang.json).
+# Runs by itself when the download script changes, or by hand from the Actions tab.
+name: Update map data
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - scripts/fetch-osm.mjs
+      - src/map/osm.js
+      - .github/workflows/map-data.yml
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download from OpenStreetMap
+        run: node scripts/fetch-osm.mjs sengkang
+      - name: Save the map into the repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/sengkang.json
+          if git diff --cached --quiet; then
+            echo "Map data unchanged."
+          else
+            git commit -m "Update Sengkang map data from OpenStreetMap"
+            git push
+          fi

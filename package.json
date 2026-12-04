@@ -1,0 +1,19 @@
+{
+  "name": "drivesg",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Learn to drive in Singapore: a low-poly driving simulator built on real OpenStreetMap roads.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "fetch-map": "node scripts/fetch-osm.mjs"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.1"
+  }
+}

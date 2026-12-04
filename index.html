@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#14181d" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>DriveSG</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="view"></canvas>
+
+    <!-- driving HUD -->
+    <div id="hud" class="hidden">
+      <div class="hud-top">
+        <div class="road-box">
+          <div id="road-name">-</div>
+          <div class="score-line">Score <b id="score">100</b> · <span id="fault-count">0 faults</span></div>
+        </div>
+        <button class="icon-btn" id="pause-btn" aria-label="Pause">II</button>
+      </div>
+      <canvas id="minimap" width="150" height="150"></canvas>
+      <div class="dash">
+        <div class="limit-sign"><span id="limit">50</span></div>
+        <div class="speedo"><span id="speed">0</span><small>km/h</small></div>
+        <div class="gears" id="gear-display"><span data-g="P">P</span><span data-g="R">R</span><span data-g="N">N</span><span data-g="D">D</span></div>
+        <div class="indicators"><span id="ind-left">◀</span><span id="ind-right">▶</span></div>
+        <div class="rpm"><div id="rpm-bar"></div></div>
+      </div>
+      <div id="toasts"></div>
+      <div class="attribution" id="attribution">© OpenStreetMap contributors</div>
+    </div>
+
+    <!-- touch controls -->
+    <div id="touch" class="hidden">
+      <div class="wheel"><div class="wheel-face"><div class="spoke"></div></div></div>
+      <div class="touch-left-btns">
+        <button data-action="indicatorLeft" class="tbtn">◀</button>
+        <button data-action="hazard" class="tbtn small">⚠</button>
+        <button data-action="indicatorRight" class="tbtn">▶</button>
+      </div>
+      <div class="touch-right">
+        <div class="gear-col">
+          <button data-action="gearP" class="tbtn gear">P</button>
+          <button data-action="gearR" class="tbtn gear">R</button>
+          <button data-action="gearN" class="tbtn gear">N</button>
+          <button data-action="gearD" class="tbtn gear">D</button>
+        </div>
+        <div class="pedal pedal-brake">BRAKE</div>
+        <div class="pedal pedal-gas">GAS</div>
+      </div>
+      <div class="touch-top-btns">
+        <button data-action="camera" class="tbtn small">CAM</button>
+        <button data-hold="handbrake" class="tbtn small">HB</button>
+      </div>
+    </div>
+
+    <!-- menus -->
+    <div id="menu" class="screen">
+      <div class="panel">
+        <div class="logo">Drive<span>SG</span></div>
+        <p class="tag">Learn to drive on real Singapore roads. Class 3A (automatic).</p>
+        <div class="area-pill">Map: <b>Sengkang</b></div>
+        <button class="big" id="btn-drive">Free drive</button>
+        <button id="btn-signs">Road signs</button>
+        <button id="btn-quiz">Theory quiz</button>
+        <button id="btn-controls">Controls</button>
+        <button id="btn-settings">Settings</button>
+        <p id="load-status" class="status"></p>
+        <p class="fine">Map data © OpenStreetMap contributors. Practice tool only: always learn with a certified instructor and the official handbook.</p>
+      </div>
+    </div>
+
+    <div id="pause" class="screen hidden">
+      <div class="panel">
+        <h2>Paused</h2>
+        <button class="big" id="btn-resume">Resume</button>
+        <button id="btn-respawn">Put me back on the road</button>
+        <button id="btn-faults">My faults this drive</button>
+        <button id="btn-pause-signs">Road signs</button>
+        <button id="btn-pause-controls">Controls</button>
+        <button id="btn-quit">Main menu</button>
+      </div>
+    </div>
+
+    <div id="sheet" class="screen hidden">
+      <div class="panel wide">
+        <div class="sheet-head"><h2 id="sheet-title"></h2><button class="icon-btn" id="sheet-close" aria-label="Close">✕</button></div>
+        <div id="sheet-body"></div>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
