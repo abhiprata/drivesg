@@ -29,6 +29,9 @@ jobs:
       - name: Make sure the real map is included
         run: test -f public/data/sengkang.json || node scripts/fetch-osm.mjs sengkang || echo "Map download failed; the game will try again in the browser."
       - run: npm run build
+        env:
+          # Optional: your Google Maps key for the real 3D city (repo Settings > Secrets > Actions > GOOGLE_MAPS_KEY)
+          VITE_GOOGLE_MAPS_KEY: ${{ secrets.GOOGLE_MAPS_KEY }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

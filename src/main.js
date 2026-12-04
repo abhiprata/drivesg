@@ -6,6 +6,7 @@ import { SignalSystem } from './world/signals.js';
 import { buildWorld } from './world/build.js';
 import { setMaxAnisotropy } from './world/textures.js';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
+import { GoogleCity } from './world/googleTiles.js';
 import { CarPhysics } from './car/physics.js';
 import { createCar, setCarEnvironment } from './car/model.js';
 import { Traffic } from './traffic/ai.js';
@@ -32,7 +33,7 @@ const $ = (id) => document.getElementById(id);
 
 // ---------- settings (kept on this device) ----------
 const isTouchDevice = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
-const DEFAULTS = { graphics: isTouchDevice ? 'medium' : 'high', traffic: 'normal', touch: 'auto', sound: 'on', camera: 'chase', mirror: 'on' };
+const DEFAULTS = { graphics: isTouchDevice ? 'medium' : 'high', traffic: 'normal', touch: 'auto', sound: 'on', camera: 'chase', mirror: 'on', scenery: 'google' };
 function loadSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem('drivesg-settings') || '{}');
@@ -44,6 +45,14 @@ function saveSettings() {
   try { localStorage.setItem('drivesg-settings', JSON.stringify(settings)); } catch { /* private mode */ }
 }
 const settings = loadSettings();
+
+// Google Maps Platform key: one baked into the published site (VITE_GOOGLE_MAPS_KEY),
+// or one pasted in Settings and kept only on this device.
+function googleKey() {
+  let k = '';
+  try { k = localStorage.getItem('drivesg-google-key') || ''; } catch { /* blocked */ }
+  return k || import.meta.env.VITE_GOOGLE_MAPS_KEY || '';
+}
 const useTouch = () => settings.touch === 'on' || (settings.touch === 'auto' && isTouchDevice);
 const TRAFFIC = { off: 0, low: 14, normal: isTouchDevice ? 24 : 36, busy: isTouchDevice ? 36 : 60 };
 
@@ -244,6 +253,7 @@ async function ensureGame() {
   if (mapData.source !== 'osm') toast('Real Sengkang map not loaded yet, so this is a practice town.', '', 6000);
   status.textContent = '';
   spawnPlayer(true);
+  applyScenery();
   window.__drivesg = game; // handy for testing and debugging
   window.__three = { scene, renderer, sun, camera };
   return game;
@@ -342,6 +352,57 @@ function setPaused(p) {
   if (!p) closeSheet();
 }
 
+// ---------- scenery: Google 3D city or our own buildings ----------
+const GOOGLE_HIDES = new Set(['ground', 'park', 'water', 'pave', 'building', 'label', 'tree', 'kerb', 'lrt']);
+const ON_TOP = { road: 5, junction: 6, mark: 7 };
+let google = null;
+let googleFailed = false;
+function applyScenery() {
+  if (!game) return;
+  const want = settings.scenery === 'google' && googleKey() && !googleFailed;
+  if (want && !google) {
+    try {
+      google = new GoogleCity({
+        apiKey: googleKey(), origin: mapData.origin, renderer, camera, scene,
+        onError: (err) => {
+          console.warn('Google 3D tiles error', err);
+          if (google && !google.ready) {
+            googleFailed = true;
+            toast("Google 3D city couldn't load. Check the API key in Settings.", 'bad', 6000);
+            applyScenery();
+          }
+        },
+      });
+    } catch (err) {
+      console.warn(err);
+      googleFailed = true;
+    }
+  }
+  const on = !!(want && google);
+  if (google) google.setVisible(on);
+  game.world.group.children.forEach((o) => {
+    const k = o.userData.kind;
+    if (GOOGLE_HIDES.has(k)) o.visible = !on;
+    if (ON_TOP[k] !== undefined) {
+      // over the photo-real city, our road layers are drawn after it (still depth-tested)
+      if (o.userData.baseOrder === undefined) o.userData.baseOrder = o.renderOrder;
+      o.renderOrder = on ? ON_TOP[k] : o.userData.baseOrder;
+    }
+  });
+  game.googleOn = on;
+  if (!on) $('attribution').textContent = mapData.source === 'osm' ? '© OpenStreetMap contributors' : 'Practice town (real map not loaded)';
+  if (!on && google) { google.dispose(); google = null; }
+}
+
+function roadSamples(car) {
+  const pts = [[car.x, car.z]];
+  for (const e of game.graph.edgesNear(car.x, car.z, 90).slice(0, 10)) {
+    const m = e.pts[Math.floor(e.pts.length / 2)];
+    pts.push([m[0], m[1]]);
+  }
+  return pts;
+}
+
 // ---------- main loop ----------
 const STEP = 1 / 120;
 let acc = 0;
@@ -373,6 +434,11 @@ function frame(now) {
     if (game.lightTimer > 0.2) { game.lightTimer = 0; world.lights.update(); }
   }
   traffic.update(dt, car);
+  if (google && game.googleOn) {
+    google.update(dt, roadSamples(car));
+    game.attrTimer = (game.attrTimer || 0) - dt;
+    if (game.attrTimer <= 0) { game.attrTimer = 1; $('attribution').textContent = `${google.attributionText()} · © OpenStreetMap contributors`; }
+  }
   const ind = game.hazard ? null : game.indicator;
   const ev = rules.update(dt, car, ind);
   if (ev === 'turned' && game.indicator) game.indicator = null; // self-cancelling indicator
@@ -661,10 +727,19 @@ function openSettings() {
   openSheet('Settings', [
     sel('graphics', 'Graphics', [['high', 'High (sharp, soft shadows)'], ['medium', 'Medium'], ['low', 'Low (fastest)']]),
     sel('mirror', 'Rear-view mirror', [['on', 'On'], ['off', 'Off']]),
+    sel('scenery', 'Buildings and scenery', [['google', 'Google 3D city (needs a key)'], ['drivesg', 'DriveSG 3D (offline)']]),
+    `<div class="setting col"><span>Google Maps API key</span><input id="gkey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste key (kept on this device only)" value="${(() => { try { return localStorage.getItem('drivesg-google-key') || ''; } catch { return ''; } })()}"><small class="fine">${import.meta.env.VITE_GOOGLE_MAPS_KEY ? 'This site already has a key built in. A key pasted here replaces it on this device.' : 'Needed for the Google 3D city. Make one in Google Cloud with the Map Tiles API turned on.'}</small></div>`,
     sel('traffic', 'Traffic', [['off', 'None'], ['low', 'Light'], ['normal', 'Normal'], ['busy', 'Busy']]),
     sel('touch', 'Touch controls', [['auto', 'Automatic'], ['on', 'Always on'], ['off', 'Off']]),
     sel('sound', 'Sound', [['on', 'On'], ['off', 'Off']]),
   ].join(''));
+  const gk = $('gkey');
+  gk.onchange = () => {
+    try { localStorage.setItem('drivesg-google-key', gk.value.trim()); } catch { /* blocked */ }
+    googleFailed = false;
+    if (google) { google.dispose(); google = null; }
+    applyScenery();
+  };
   $('sheet-body').querySelectorAll('select').forEach((s) => {
     s.onchange = () => {
       settings[s.dataset.key] = s.value;
@@ -673,6 +748,7 @@ function openSettings() {
       if (game) game.traffic.setDensity(TRAFFIC[settings.traffic] ?? 36);
       sound.setEnabled(settings.sound === 'on');
       if (running) showTouch(useTouch());
+      if (s.dataset.key === 'scenery') { googleFailed = false; applyScenery(); }
     };
   });
 }

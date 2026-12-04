@@ -190,6 +190,7 @@ export function buildWorld(graph, signals, data, scene) {
   );
   ground.position.set((b.minX + b.maxX) / 2, -0.02, (b.minZ + b.maxZ) / 2);
   ground.renderOrder = -10;
+  ground.userData.kind = 'ground';
   group.add(ground);
 
   const parkLayer = new Layer(flatMaterial({ map: tex.park }), -9, true);
@@ -258,8 +259,15 @@ export function buildWorld(graph, signals, data, scene) {
     }
   }
 
-  buildDetails(graph, signals, data, tex, group, markLayer);
-  for (const l of [parkLayer, waterLayer, paveLayer, roadLayer, junctionLayer, markLayer]) l.build(group);
+  // every mesh gets a kind, so the Google 3D city mode can hide what Google already shows
+  const tag = (kind, fn) => {
+    const n = group.children.length;
+    fn();
+    group.children.slice(n).forEach((o) => { if (!o.userData.kind) o.userData.kind = kind; });
+  };
+  tag('furniture', () => buildDetails(graph, signals, data, tex, group, markLayer));
+  const kinds = ['park', 'water', 'pave', 'road', 'junction', 'mark'];
+  [parkLayer, waterLayer, paveLayer, roadLayer, junctionLayer, markLayer].forEach((l, i) => tag(kinds[i], () => l.build(group)));
 
   // --- buildings ---
   const wallMat = new THREE.MeshLambertMaterial({ map: tex.hdb, vertexColors: true });
@@ -342,11 +350,13 @@ export function buildWorld(graph, signals, data, scene) {
     }
     addPolygon(roofs.chunk(cx, cz), pts, h, roofColour, 0.25);
   }
+  tag('building', () => {
   walls.build(group);
   decks.build(group);
   lows.build(group);
   roofs.build(group);
-  labels.build(group);
+  });
+  tag('label', () => labels.build(group));
 
   // --- trees along the bigger roads ---
   const treeSpots = [];
@@ -381,6 +391,7 @@ export function buildWorld(graph, signals, data, scene) {
     trunks.computeBoundingSphere();
     crowns.computeBoundingSphere();
     trunks.castShadow = crowns.castShadow = true;
+    trunks.userData.kind = crowns.userData.kind = 'tree';
     group.add(trunks, crowns);
   }
 
@@ -433,7 +444,7 @@ export function buildWorld(graph, signals, data, scene) {
 
   // --- traffic light hardware ---
   const lights = buildSignalHardware(graph, signals);
-  if (lights) group.add(lights.group);
+  if (lights) { lights.group.userData.kind = 'signal'; group.add(lights.group); }
 
   scene.add(group);
   const collision = new BuildingCollider(colliders);

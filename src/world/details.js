@@ -22,6 +22,7 @@ export function buildDetails(graph, signals, data, tex, group, markLayer) {
   const plates = [];  // white sign plates
   const concrete = []; // LRT viaduct, shelters
   const blue = [];    // bus stop fascia
+  const lrt = [], lrtBlue = []; // viaduct piers and stations
   const signFaces = { stop: [], giveway: [], bus: [] };
 
   // ---- kerbs: a 15 cm concrete edge along every road ----
@@ -37,6 +38,7 @@ export function buildDetails(graph, signals, data, tex, group, markLayer) {
     kerbFace(c, line, -half, -1);
   }
   kerbLayer.build(group);
+  group.children.slice(-kerbLayer.chunks.size).forEach((m) => { m.userData.kind = 'kerb'; });
 
   // ---- street name signs at junction corners ----
   const plateBox = new THREE.BoxGeometry(1, 1, 0.04);
@@ -171,7 +173,7 @@ export function buildDetails(graph, signals, data, tex, group, markLayer) {
       const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
       for (let d = (30 - acc) % 30; d < L; d += 30) {
         const t = d / L;
-        concrete.push(place(pier, a[0] + (b[0] - a[0]) * t, 0, a[1] + (b[1] - a[1]) * t, 0));
+        lrt.push(place(pier, a[0] + (b[0] - a[0]) * t, 0, a[1] + (b[1] - a[1]) * t, 0));
       }
       acc = (acc + L) % 30;
     }
@@ -189,9 +191,9 @@ export function buildDetails(graph, signals, data, tex, group, markLayer) {
     }
     if (!best) continue;
     const st = new THREE.BoxGeometry(12, 5, 50);
-    concrete.push(place(st, best.x, DECK + 2.3, best.z, best.rot));
+    lrt.push(place(st, best.x, DECK + 2.3, best.z, best.rot));
     const roof = new THREE.BoxGeometry(14, 0.4, 54);
-    blue.push(place(roof, best.x, DECK + 5.0, best.z, best.rot));
+    lrtBlue.push(place(roof, best.x, DECK + 5.0, best.z, best.rot));
     if (pt.nm) {
       const lx = Math.cos(best.rot), lz = -Math.sin(best.rot); // station side normal
       const ax = Math.sin(best.rot), az = Math.cos(best.rot);
@@ -202,12 +204,14 @@ export function buildDetails(graph, signals, data, tex, group, markLayer) {
     }
   }
   deckLayer.build(group);
+  group.children.slice(-deckLayer.chunks.size).forEach((m) => { m.userData.kind = 'lrt'; });
 
   // ---- merge and add everything ----
-  const addMerged = (geos, mat) => {
+  const addMerged = (geos, mat, kind) => {
     if (!geos.length) return;
     for (let i = 0; i < geos.length; i += 2000) {
       const m = new THREE.Mesh(mergeGeometries(geos.slice(i, i + 2000)), mat);
+      if (kind) m.userData.kind = kind;
       m.castShadow = true;
       m.receiveShadow = true;
       group.add(m);
@@ -217,6 +221,8 @@ export function buildDetails(graph, signals, data, tex, group, markLayer) {
   addMerged(plates, new THREE.MeshLambertMaterial({ color: 0xf6f6f2 }));
   addMerged(concrete, new THREE.MeshLambertMaterial({ color: 0xcfccc4 }));
   addMerged(blue, new THREE.MeshLambertMaterial({ color: 0x1d5ea8 }));
+  addMerged(lrt, new THREE.MeshLambertMaterial({ color: 0xcfccc4 }), 'lrt');
+  addMerged(lrtBlue, new THREE.MeshLambertMaterial({ color: 0x1d5ea8 }), 'lrt');
   labels.build(group);
 
   const faceGeo = new THREE.PlaneGeometry(0.75, 0.75).translate(0, 2.3, 0.06);
